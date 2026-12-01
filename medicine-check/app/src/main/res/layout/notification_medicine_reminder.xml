@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingEnd="12dp">
+
+        <TextView
+            android:id="@+id/notif_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="该吃药了 · 08:00"
+            android:textAppearance="@android:style/TextAppearance.Material.Notification.Title"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/notif_content"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="点右侧按钮即可完成打卡"
+            android:textAppearance="@android:style/TextAppearance.Material.Notification"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/notif_mark_button"
+        android:layout_width="76dp"
+        android:layout_height="38dp"
+        android:background="@drawable/bg_notif_action_btn"
+        android:gravity="center"
+        android:text="已吃"
+        android:textColor="#1A1A18"
+        android:textSize="14.5sp"
+        android:textStyle="bold" />
+</LinearLayout>

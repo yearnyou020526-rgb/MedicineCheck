@@ -10,6 +10,12 @@ import android.os.Build
 class MidnightUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         WidgetUpdateHelper.updateAllWidgets(context)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == Intent.ACTION_TIME_CHANGED ||
+            intent.action == Intent.ACTION_TIMEZONE_CHANGED
+        ) {
+            MedicineReminderScheduler.restorePendingNotificationSilently(context)
+        }
     }
 }
 
@@ -19,11 +25,6 @@ object MidnightUpdateScheduler {
     private const val REQUEST_CODE_SCHEDULED_UPDATE = 24_000
 
     fun scheduleNext(context: Context) {
-        if (!WidgetUpdateHelper.hasAnyWidgets(context)) {
-            cancel(context)
-            return
-        }
-
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val pendingIntent = pendingIntent(context)
         val triggerAtMillis = MedicineRepository.nextRefreshTimeMillis(context)
@@ -79,9 +80,11 @@ object MidnightUpdateScheduler {
         }
         return PendingIntent.getBroadcast(
             context,
-            REQUEST_CODE_SCHEDULED_UPDATE,
+            REQUEST_CODE_BASE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+
+    private const val REQUEST_CODE_BASE = REQUEST_CODE_SCHEDULED_UPDATE
 }

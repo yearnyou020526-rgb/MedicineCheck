@@ -7,9 +7,9 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/launcher_blue"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/launcher_blue"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Medicine">
 
@@ -19,6 +19,10 @@
             android:theme="@style/Theme.Medicine.Dialog" />
 
         <activity
+            android:name=".SettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
@@ -26,20 +30,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <receiver
-            android:name=".MedicineWidgetProvider"
-            android:exported="true"
-            android:label="@string/app_name">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.medicinecheck.ACTION_MARK_TODAY" />
-            </intent-filter>
-
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/medicine_widget_info" />
-        </receiver>
 
         <receiver
             android:name=".MedicineCardWidgetProvider"
@@ -72,6 +62,10 @@
 
         <receiver
             android:name=".MedicineMissedReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".MedicineNotificationActionReceiver"
             android:exported="false" />
     </application>
 

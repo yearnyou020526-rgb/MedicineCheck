@@ -15,8 +15,7 @@ class MedicineCardWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == MedicineWidgetProvider.ACTION_MARK_TODAY) {
-            MedicineRepository.markCurrentTargetChecked(context)
-            WidgetUpdateHelper.updateAllWidgets(context)
+            WidgetUpdateHelper.performUnifiedCheckIn(context)
         }
     }
 
@@ -58,36 +57,65 @@ class MedicineCardWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             appWidgetId: Int
         ) {
+            val target = MedicineRepository.getCurrentTarget(context)
             val dueTasks = MedicineRepository.getCurrentDueMedicines(context)
             val stageTasks = MedicineRepository.getCurrentStageTasks(context)
             val hasDue = dueTasks.isNotEmpty()
+            val doneTime = MedicineRepository.getSlotCompletedTime(context, target.dateKey, target.doseIndex)
+
             val views = RemoteViews(context.packageName, R.layout.widget_medicine_card)
             val medicineLines = stageTasks
                 .map { it.medicine.displayText().ifBlank { context.getString(R.string.medicine_not_set) } }
                 .take(MedicineRepository.MAX_MEDICINES)
-            val displayLines = adaptiveMedicineLines(medicineLines)
-            val medicineCount = medicineLines.size.coerceIn(1, MedicineRepository.MAX_MEDICINES)
 
+            // Refined Cinnabar Red (Due) vs Pine Green (Checked) with Dark Mode auto-adaptation
             views.setInt(
                 R.id.card_root,
                 "setBackgroundResource",
                 if (hasDue) R.drawable.widget_card_bg_unchecked
                 else R.drawable.widget_card_bg_checked
             )
-            configureArtwork(views, medicineCount, hasDue)
-            configureTextSizes(views, medicineLines.size)
-            setMedicineLine(views, R.id.card_medicine_text, displayLines.getOrNull(0))
-            setMedicineLine(views, R.id.card_medicine_text_2, displayLines.getOrNull(1))
-            setMedicineLine(views, R.id.card_medicine_text_3, displayLines.getOrNull(2))
-            views.setViewVisibility(R.id.card_status_text, View.GONE)
-            views.setTextViewText(R.id.card_status_text, "")
-            views.setViewVisibility(R.id.card_dose_text, View.GONE)
-            views.setTextViewText(R.id.card_dose_text, "")
-            views.setContentDescription(
-                R.id.card_root,
-                if (!hasDue) context.getString(R.string.widget_checked)
-                else context.getString(R.string.widget_unchecked)
+
+            // Distinct icon & status text (not color-only)
+            views.setImageViewResource(
+                R.id.card_status_icon,
+                if (hasDue) R.drawable.ic_widget_pill_sketch
+                else R.drawable.ic_widget_check_sketch
             )
+            views.setTextViewText(R.id.card_time_badge, target.time)
+
+            val statusHeadline = if (hasDue) {
+                "该吃药了"
+            } else {
+                if (doneTime != null) "已打卡 $doneTime" else "已打卡"
+            }
+            views.setTextViewText(R.id.card_status_text, statusHeadline)
+
+            val headlineSize = if (statusHeadline.length > 6) 15f else 17f
+            views.setTextViewTextSize(R.id.card_status_text, TypedValue.COMPLEX_UNIT_SP, headlineSize)
+
+            // Medicine lines
+            if (medicineLines.isEmpty()) {
+                setMedicineLine(views, R.id.card_medicine_text, "点击打开配置药单")
+                setMedicineLine(views, R.id.card_medicine_text_2, null)
+                setMedicineLine(views, R.id.card_medicine_text_3, null)
+            } else {
+                val lineSize = when (medicineLines.size) {
+                    1 -> 13.5f
+                    2 -> 12.5f
+                    else -> 11.5f
+                }
+                views.setTextViewTextSize(R.id.card_medicine_text, TypedValue.COMPLEX_UNIT_SP, lineSize)
+                views.setTextViewTextSize(R.id.card_medicine_text_2, TypedValue.COMPLEX_UNIT_SP, lineSize)
+                views.setTextViewTextSize(R.id.card_medicine_text_3, TypedValue.COMPLEX_UNIT_SP, lineSize)
+                setMedicineLine(views, R.id.card_medicine_text, medicineLines.getOrNull(0))
+                setMedicineLine(views, R.id.card_medicine_text_2, medicineLines.getOrNull(1))
+                setMedicineLine(views, R.id.card_medicine_text_3, medicineLines.getOrNull(2))
+            }
+
+            views.setContentDescription(R.id.card_root, statusHeadline)
+
+            // Whole widget clickable: tap to check in when due, tap to open app when done
             views.setOnClickPendingIntent(
                 R.id.card_root,
                 if (hasDue) markCurrentTargetIntent(context, appWidgetId)
@@ -107,71 +135,6 @@ class MedicineCardWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun adaptiveMedicineLines(lines: List<String>): List<String> {
-            if (lines.size != 1) return lines
-            val single = lines.firstOrNull()?.trim().orEmpty()
-            if (single.isBlank()) return emptyList()
-            val splitIndex = single.indexOf(' ')
-            if (splitIndex <= 0 || splitIndex >= single.lastIndex) return listOf(single)
-            return listOf(single.substring(0, splitIndex), single.substring(splitIndex + 1))
-        }
-
-        private fun configureArtwork(
-            views: RemoteViews,
-            medicineCount: Int,
-            hasDue: Boolean
-        ) {
-            val large = medicineCount <= 1
-            val medium = medicineCount == 2
-            val small = medicineCount >= 3
-            views.setViewVisibility(R.id.card_art_large, if (large) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.card_art_medium, if (medium) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.card_art_small, if (small) View.VISIBLE else View.GONE)
-
-            val alpha = if (hasDue) 255 else 86
-            views.setInt(R.id.card_pill_large, "setImageAlpha", alpha)
-            views.setInt(R.id.card_pill_medium, "setImageAlpha", alpha)
-            views.setInt(R.id.card_pill_small, "setImageAlpha", alpha)
-            views.setViewVisibility(
-                R.id.card_check_large,
-                if (!hasDue && large) View.VISIBLE else View.GONE
-            )
-            views.setViewVisibility(
-                R.id.card_check_medium,
-                if (!hasDue && medium) View.VISIBLE else View.GONE
-            )
-            views.setViewVisibility(
-                R.id.card_check_small,
-                if (!hasDue && small) View.VISIBLE else View.GONE
-            )
-        }
-
-        private fun configureTextSizes(views: RemoteViews, medicineCount: Int) {
-            val firstSize: Float
-            val otherSize: Float
-            when (medicineCount) {
-                0 -> {
-                    firstSize = 13f
-                    otherSize = 13f
-                }
-                1 -> {
-                    firstSize = 16f
-                    otherSize = 14f
-                }
-                2 -> {
-                    firstSize = 14f
-                    otherSize = 14f
-                }
-                else -> {
-                    firstSize = 12.5f
-                    otherSize = 12.5f
-                }
-            }
-            views.setTextViewTextSize(R.id.card_medicine_text, TypedValue.COMPLEX_UNIT_SP, firstSize)
-            views.setTextViewTextSize(R.id.card_medicine_text_2, TypedValue.COMPLEX_UNIT_SP, otherSize)
-            views.setTextViewTextSize(R.id.card_medicine_text_3, TypedValue.COMPLEX_UNIT_SP, otherSize)
-        }
-
         private fun markCurrentTargetIntent(context: Context, appWidgetId: Int): PendingIntent {
             val intent = Intent(context, MedicineCardWidgetProvider::class.java).apply {
                 action = MedicineWidgetProvider.ACTION_MARK_TODAY
@@ -180,21 +143,6 @@ class MedicineCardWidgetProvider : AppWidgetProvider() {
             return PendingIntent.getBroadcast(
                 context,
                 20_000 + appWidgetId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
-
-        private fun undoConfirmIntent(context: Context, appWidgetId: Int): PendingIntent {
-            val target = MedicineRepository.getCurrentTarget(context)
-            val intent = Intent(context, ConfirmUndoActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                putExtra(MedicineWidgetProvider.EXTRA_DATE_KEY, target.dateKey)
-                putExtra(MedicineWidgetProvider.EXTRA_DOSE_INDEX, target.doseIndex)
-            }
-            return PendingIntent.getActivity(
-                context,
-                30_000 + appWidgetId,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

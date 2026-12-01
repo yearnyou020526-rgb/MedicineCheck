@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Refined Cinnabar Red & Pine Green for Desktop Widgets (Dark Mode) -->
+    <color name="widget_red">#A83629</color>
+    <color name="widget_green">#225E42</color>
+    <color name="widget_fg">#F3EFE6</color>
+    <color name="widget_fg_muted">#B8F3EFE6</color>
+    <color name="widget_chip_bg">#24FFFFFF</color>
+</resources>

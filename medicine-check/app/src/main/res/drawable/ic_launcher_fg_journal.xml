@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Plump, well-proportioned 45-degree two-tone capsule (Ink + Neon Volt) -->
+    <!-- Total capsule length 54 (from 27 to 81), diameter 30 (radius 15) => ratio 1.8:1 -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-45">
+        <!-- Lower/Right half: Vibrant Neon Volt -->
+        <path
+            android:fillColor="#C6EE2E"
+            android:pathData="M54,39 L66,39 A15,15 0 0,1 66,69 L54,69 Z" />
+        <!-- Upper/Left half: Deep Carbon Ink -->
+        <path
+            android:fillColor="#1A1A18"
+            android:pathData="M42,39 L54,39 L54,69 L42,69 A15,15 0 0,1 42,39 Z" />
+        <!-- Crisp unified outer contour -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M42,39 L66,39 A15,15 0 0,1 66,69 L42,69 A15,15 0 0,1 42,39 Z"
+            android:strokeColor="#1A1A18"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="3.2" />
+        <!-- Center dividing seam -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M54,39 L54,69"
+            android:strokeColor="#1A1A18"
+            android:strokeWidth="3.0" />
+        <!-- Minimal soft specular pill gloss on dark half -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M37.5,47.5 C39.2,45.2 42.5,44.8 46.5,44.8"
+            android:strokeColor="#F4F4EE"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.8" />
+    </group>
+</vector>

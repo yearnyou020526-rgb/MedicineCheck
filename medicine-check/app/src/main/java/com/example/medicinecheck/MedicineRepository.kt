@@ -19,11 +19,13 @@ object MedicineRepository {
     private const val KEY_DOSE_TIME_2 = "dose_time_2"
     private const val KEY_DOSE_TIME_3 = "dose_time_3"
     private const val KEY_DOSE_HISTORY = "dose_history"
+    private const val KEY_DOSE_TIMESTAMPS = "dose_timestamps"
     private const val KEY_MISSED_HISTORY = "missed_history"
     private const val KEY_LEGACY_MIGRATED = "legacy_dose_history_migrated"
     private const val KEY_MEDICINES_MIGRATED = "slot_medicine_items_migrated"
     private const val KEY_MEDICINE_IDS = "medicine_ids"
     private const val KEY_REMINDERS_ENABLED = "reminders_enabled"
+    private const val KEY_SILENT_PERSISTENT_ONLY = "silent_persistent_only"
     private const val KEY_MISSED_REMINDER_DELAY = "missed_reminder_delay"
     private const val KEY_AUTO_MISS_LAST_CHECK_DATE = "auto_miss_last_check_date"
 
@@ -34,6 +36,7 @@ object MedicineRepository {
 
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     private val displayDateFormat = SimpleDateFormat("MM-dd", Locale.US)
+    private val timeFormat = SimpleDateFormat("HH:mm", Locale.US)
 
     fun getMedicines(context: Context): List<MedicineItem> {
         migrateMedicineItems(context)
@@ -62,6 +65,7 @@ object MedicineRepository {
                 normalizeDosePeriod(normalized.dosePeriod)
             )
             .putBoolean(medicineKey(normalized.id, "enabled"), normalized.enabled)
+            .putInt(medicineKey(normalized.id, "stock_count"), normalized.stockCount)
             .apply()
 
         if (normalized.id == DEFAULT_MEDICINE_ID) {
@@ -75,7 +79,8 @@ object MedicineRepository {
         name: String,
         doseValue: String,
         doseUnit: String,
-        dosePeriod: String
+        dosePeriod: String,
+        stockCount: Int = -1
     ): MedicineItem? {
         val ids = getMedicineIds(context)
         if (ids.size >= MAX_MEDICINES) return null
@@ -87,9 +92,39 @@ object MedicineRepository {
             doseValue = doseValue,
             doseUnit = doseUnit,
             dosePeriod = dosePeriod,
-            enabled = true
+            enabled = true,
+            stockCount = stockCount
         )
         return if (saveMedicine(context, item)) item.normalized() else null
+    }
+
+    fun adjustMedicineStock(context: Context, medicineId: String, delta: Int) {
+        val current = getMedicines(context).firstOrNull { it.id == medicineId } ?: return
+        if (current.stockCount < 0) return
+        val updated = (current.stockCount + delta).coerceAtLeast(0)
+        prefs(context).edit()
+            .putInt(medicineKey(medicineId, "stock_count"), updated)
+            .apply()
+    }
+
+    fun getDailySlotCountForMedicine(context: Context, medicineId: String): Int {
+        return getDoseTimes(context).count { doseTime ->
+            getSlotMedicineIds(context, doseTime.doseIndex).contains(medicineId)
+        }
+    }
+
+    fun getRemainingDays(context: Context, medicine: MedicineItem): Int? {
+        if (medicine.stockCount < 0) return null
+        val perDay = getDailySlotCountForMedicine(context, medicine.id).coerceAtLeast(1)
+        return medicine.stockCount / perDay
+    }
+
+    fun getLowStockMedicines(context: Context, daysThreshold: Int = 3): List<MedicineItem> {
+        return getEnabledMedicines(context).filter { med ->
+            if (med.stockCount < 0) return@filter false
+            val perDay = getDailySlotCountForMedicine(context, med.id).coerceAtLeast(1)
+            med.stockCount <= perDay * daysThreshold
+        }
     }
 
     fun deleteMedicine(context: Context, medicineId: String) {
@@ -152,6 +187,14 @@ object MedicineRepository {
 
     fun setReminderEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_REMINDERS_ENABLED, enabled).apply()
+    }
+
+    fun isSilentPersistentOnly(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_SILENT_PERSISTENT_ONLY, true)
+    }
+
+    fun setSilentPersistentOnly(context: Context, silentOnly: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SILENT_PERSISTENT_ONLY, silentOnly).apply()
     }
 
     fun getMissedReminderDelayMinutes(context: Context): Int {
@@ -341,15 +384,22 @@ object MedicineRepository {
 
     fun markDoseChecked(context: Context, dateKey: String, doseIndex: Int, medicineId: String) {
         migrateLegacyHistory(context)
+        val wasDone = getDoseRecordStatus(context, dateKey, doseIndex, medicineId) == RecordStatus.DONE
         val history = getDoseHistory(context).toMutableSet()
         val missedHistory = getMissedHistory(context).toMutableSet()
         val key = doseRecordKey(dateKey, doseIndex, medicineId)
         history.add(key)
         missedHistory.remove(key)
+        val timestamps = getDoseTimestamps(context).filterNot { it.startsWith("$key=") }.toMutableSet()
+        timestamps.add("$key=${timeFormat.format(Date())}")
         prefs(context).edit()
             .putStringSet(KEY_DOSE_HISTORY, history)
             .putStringSet(KEY_MISSED_HISTORY, missedHistory)
+            .putStringSet(KEY_DOSE_TIMESTAMPS, timestamps)
             .apply()
+        if (!wasDone) {
+            adjustMedicineStock(context, medicineId, -1)
+        }
     }
 
     fun clearDoseChecked(context: Context, dateKey: String, doseIndex: Int) {
@@ -364,15 +414,21 @@ object MedicineRepository {
 
     fun markDoseMissed(context: Context, dateKey: String, doseIndex: Int, medicineId: String) {
         migrateLegacyHistory(context)
+        val wasDone = getDoseRecordStatus(context, dateKey, doseIndex, medicineId) == RecordStatus.DONE
         val history = getDoseHistory(context).toMutableSet()
         val missedHistory = getMissedHistory(context).toMutableSet()
         val key = doseRecordKey(dateKey, doseIndex, medicineId)
         history.remove(key)
         missedHistory.add(key)
+        val timestamps = getDoseTimestamps(context).filterNot { it.startsWith("$key=") }.toMutableSet()
         prefs(context).edit()
             .putStringSet(KEY_DOSE_HISTORY, history)
             .putStringSet(KEY_MISSED_HISTORY, missedHistory)
+            .putStringSet(KEY_DOSE_TIMESTAMPS, timestamps)
             .apply()
+        if (wasDone) {
+            adjustMedicineStock(context, medicineId, +1)
+        }
     }
 
     fun clearDoseRecord(context: Context, dateKey: String, doseIndex: Int) {
@@ -383,15 +439,36 @@ object MedicineRepository {
 
     fun clearDoseRecord(context: Context, dateKey: String, doseIndex: Int, medicineId: String) {
         migrateLegacyHistory(context)
+        val wasDone = getDoseRecordStatus(context, dateKey, doseIndex, medicineId) == RecordStatus.DONE
         val history = getDoseHistory(context).toMutableSet()
         val missedHistory = getMissedHistory(context).toMutableSet()
         val key = doseRecordKey(dateKey, doseIndex, medicineId)
         history.remove(key)
         missedHistory.remove(key)
+        val timestamps = getDoseTimestamps(context).filterNot { it.startsWith("$key=") }.toMutableSet()
         prefs(context).edit()
             .putStringSet(KEY_DOSE_HISTORY, history)
             .putStringSet(KEY_MISSED_HISTORY, missedHistory)
+            .putStringSet(KEY_DOSE_TIMESTAMPS, timestamps)
             .apply()
+        if (wasDone) {
+            adjustMedicineStock(context, medicineId, +1)
+        }
+    }
+
+    fun getDoseTimestamp(context: Context, dateKey: String, doseIndex: Int, medicineId: String): String? {
+        val prefix = "${doseRecordKey(dateKey, doseIndex, medicineId)}="
+        return getDoseTimestamps(context).firstOrNull { it.startsWith(prefix) }?.substringAfter("=")
+    }
+
+    fun getSlotCompletedTime(context: Context, dateKey: String, doseIndex: Int): String? {
+        val tasks = getSlotTasks(context, dateKey, doseIndex)
+        val times = tasks.mapNotNull { getDoseTimestamp(context, dateKey, doseIndex, it.medicine.id) }
+        return times.maxOrNull()
+    }
+
+    private fun getDoseTimestamps(context: Context): Set<String> {
+        return prefs(context).getStringSet(KEY_DOSE_TIMESTAMPS, emptySet()) ?: emptySet()
     }
 
     fun isDoseChecked(context: Context, dateKey: String, doseIndex: Int): Boolean {
@@ -758,7 +835,8 @@ object MedicineRepository {
                 ?: DEFAULT_DOSE_UNIT,
             dosePeriod = sharedPreferences.getString(medicineKey(id, "dose_period"), DEFAULT_DOSE_PERIOD)
                 ?: DEFAULT_DOSE_PERIOD,
-            enabled = sharedPreferences.getBoolean(medicineKey(id, "enabled"), true)
+            enabled = sharedPreferences.getBoolean(medicineKey(id, "enabled"), true),
+            stockCount = sharedPreferences.getInt(medicineKey(id, "stock_count"), -1)
         ).normalized()
     }
 
@@ -878,7 +956,8 @@ data class MedicineItem(
     val doseValue: String,
     val doseUnit: String,
     val dosePeriod: String,
-    val enabled: Boolean
+    val enabled: Boolean,
+    val stockCount: Int = -1
 ) {
     fun displayText(): String {
         val cleanName = name.trim()
