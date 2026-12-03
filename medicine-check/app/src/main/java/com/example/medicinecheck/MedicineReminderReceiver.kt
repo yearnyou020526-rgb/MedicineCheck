@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import android.widget.RemoteViews
 import android.widget.Toast
 import java.util.Calendar
@@ -19,18 +20,20 @@ class MedicineReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         MedicineRepository.autoMarkMissedDoses(context)
         val doseIndex = intent.getIntExtra(EXTRA_DOSE_INDEX, 1).coerceIn(1, 3)
-        val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
-        if (MedicineRepository.isReminderEnabled(context) &&
-            MedicineReminderScheduler.canPostNotifications(context) &&
-            tasks.isNotEmpty()
-        ) {
+        Log.i(TAG, "Daily reminder fired for doseIndex=$doseIndex")
+
+        if (MedicineReminderScheduler.shouldShowReminderForDose(context, doseIndex, requireTimeReached = false)) {
+            val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
             val silent = MedicineRepository.isSilentPersistentOnly(context)
             MedicineReminderScheduler.showReminder(context, doseIndex, tasks, silent = silent)
         }
-        WidgetUpdateHelper.updateAllWidgets(context)
+        // Always renew tomorrow's daily alarm without disturbing any active restore alarms
+        MedicineReminderScheduler.scheduleDailyAlarmsOnly(context)
+        WidgetUpdateHelper.refreshWidgetsOnly(context)
     }
 
     companion object {
+        private const val TAG = "MedicineReminder"
         const val ACTION_REMINDER = "com.example.medicinecheck.ACTION_REMINDER"
         const val EXTRA_DOSE_INDEX = "com.example.medicinecheck.EXTRA_REMINDER_DOSE_INDEX"
     }
@@ -41,17 +44,15 @@ class MedicineMissedReminderReceiver : BroadcastReceiver() {
         MedicineRepository.autoMarkMissedDoses(context)
         val doseIndex = intent.getIntExtra(MedicineReminderReceiver.EXTRA_DOSE_INDEX, 1)
             .coerceIn(1, 3)
-        val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
 
-        if (MedicineRepository.isReminderEnabled(context) &&
-            MedicineRepository.getMissedReminderDelayMinutes(context) > 0 &&
-            MedicineReminderScheduler.canPostNotifications(context) &&
-            tasks.isNotEmpty()
+        if (MedicineRepository.getMissedReminderDelayMinutes(context) > 0 &&
+            MedicineReminderScheduler.shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)
         ) {
+            val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
             val silent = MedicineRepository.isSilentPersistentOnly(context)
             MedicineReminderScheduler.showReminder(context, doseIndex, tasks, silent = silent)
         }
-        WidgetUpdateHelper.updateAllWidgets(context)
+        WidgetUpdateHelper.refreshWidgetsOnly(context)
     }
 }
 
@@ -70,54 +71,93 @@ class MedicineNotificationActionReceiver : BroadcastReceiver() {
             }
 
             ACTION_NOTIFICATION_DISMISSED -> {
-                // Guard 1: only schedule 5-second restore if still unchecked
-                MedicineRepository.autoMarkMissedDoses(context)
-                val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
-                if (MedicineRepository.isReminderEnabled(context) &&
-                    MedicineReminderScheduler.canPostNotifications(context) &&
-                    tasks.isNotEmpty()
-                ) {
+                Log.i(TAG, "Notification dismissed for doseIndex=$doseIndex")
+                if (MedicineReminderScheduler.shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)) {
                     MedicineReminderScheduler.scheduleSilentRestore(context, doseIndex, RESTORE_DELAY_MS)
                 }
             }
 
             ACTION_RESTORE_NOTIFICATION -> {
-                // Guard 2: re-verify unchecked status right before re-posting
-                MedicineRepository.autoMarkMissedDoses(context)
-                val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
-                if (MedicineRepository.isReminderEnabled(context) &&
-                    MedicineReminderScheduler.canPostNotifications(context) &&
-                    tasks.isNotEmpty()
-                ) {
+                Log.i(TAG, "Restore alarm fired for doseIndex=$doseIndex")
+                if (MedicineReminderScheduler.shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)) {
+                    val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
                     MedicineReminderScheduler.showReminder(context, doseIndex, tasks, silent = true)
+                }
+            }
+
+            ACTION_GUARD_CHECK -> {
+                if (MedicineReminderScheduler.shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)) {
+                    if (!MedicineReminderScheduler.isNotificationActiveForDose(context, doseIndex)) {
+                        Log.i(TAG, "Guard detected notification cleared by ColorOS onUidGone, restoring dose=$doseIndex")
+                        val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
+                        MedicineReminderScheduler.showReminder(context, doseIndex, tasks, silent = true)
+                    } else {
+                        MedicineReminderScheduler.scheduleNextGuardCheck(context, doseIndex)
+                    }
+                } else {
+                    MedicineReminderScheduler.cancelGuardCheck(context, doseIndex)
                 }
             }
         }
     }
 
     companion object {
+        private const val TAG = "MedicineNotifAction"
         const val ACTION_MARK_FROM_NOTIFICATION = "com.example.medicinecheck.ACTION_MARK_FROM_NOTIFICATION"
         const val ACTION_NOTIFICATION_DISMISSED = "com.example.medicinecheck.ACTION_NOTIFICATION_DISMISSED"
         const val ACTION_RESTORE_NOTIFICATION = "com.example.medicinecheck.ACTION_RESTORE_NOTIFICATION"
+        const val ACTION_GUARD_CHECK = "com.example.medicinecheck.ACTION_GUARD_CHECK"
         const val RESTORE_DELAY_MS = 5_000L
+        const val GUARD_INTERVAL_MS = 10 * 60_000L
     }
 }
 
 object MedicineReminderScheduler {
-    private const val CHANNEL_ALERT_ID = "medicine_reminders_alert_v3"
+    private const val TAG = "MedicineScheduler"
+    private const val CHANNEL_ALERT_ID = "medicine_reminders_alert_v4"
     private const val CHANNEL_ALERT_NAME = "到点服药提醒（响一次）"
-    private const val CHANNEL_SILENT_ID = "medicine_reminders_silent_v3"
-    private const val CHANNEL_SILENT_NAME = "未打卡静默常驻通知"
+    private const val CHANNEL_QUIET_ID = "medicine_reminders_quiet_v4"
+    private const val CHANNEL_QUIET_NAME = "未打卡安静常驻通知"
     private const val REQUEST_CODE_BASE = 50_000
     private const val MISSED_REQUEST_CODE_BASE = 60_000
     private const val ACTION_MARK_CODE_BASE = 81_000
     private const val ACTION_DISMISS_CODE_BASE = 83_000
     private const val ACTION_RESTORE_CODE_BASE = 84_000
+    private const val ACTION_GUARD_CODE_BASE = 85_000
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         return alarmManager.canScheduleExactAlarms()
+    }
+
+    /**
+     * Unified gate before posting or restoring any notification:
+     * 1. Reminders enabled
+     * 2. Notification permission granted
+     * 3. Scheduled time reached (when requireTimeReached = true)
+     * 4. Today's dose for this slot is still unchecked
+     */
+    fun shouldShowReminderForDose(
+        context: Context,
+        doseIndex: Int,
+        requireTimeReached: Boolean
+    ): Boolean {
+        MedicineRepository.autoMarkMissedDoses(context)
+        if (!MedicineRepository.isReminderEnabled(context)) return false
+        if (!canPostNotifications(context)) return false
+
+        val tasks = MedicineRepository.getCurrentReminderTasks(context, doseIndex)
+        if (tasks.isEmpty()) return false
+
+        if (requireTimeReached) {
+            val doseTime = MedicineRepository.getDoseTimes(context)
+                .firstOrNull { it.doseIndex == doseIndex } ?: return false
+            val now = Calendar.getInstance()
+            val nowMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+            if (nowMinutes < doseTime.minutesOfDay) return false
+        }
+        return true
     }
 
     fun scheduleAllIfEnabled(context: Context) {
@@ -129,35 +169,78 @@ object MedicineReminderScheduler {
         if (!canPostNotifications(context)) return
 
         createNotificationChannels(context)
-        cancelAllAlarms(context)
+        scheduleDailyAlarmsOnly(context)
+    }
+
+    /**
+     * Schedules ONLY daily reminder & missed-reminder alarms.
+     * Deliberately does NOT cancel active 5-second restore alarms so they never interfere.
+     */
+    fun scheduleDailyAlarmsOnly(context: Context) {
+        if (!MedicineRepository.isReminderEnabled(context) || !canPostNotifications(context)) return
+        createNotificationChannels(context)
+
         val alarmManager = context.getSystemService(AlarmManager::class.java)
+        for (doseIndex in 1..3) {
+            alarmManager.cancel(reminderPendingIntent(context, doseIndex))
+            alarmManager.cancel(missedReminderPendingIntent(context, doseIndex))
+        }
+
         MedicineRepository.getReminderTimes(context).forEach { doseTime ->
             val triggerAtMillis = nextTriggerMillis(doseTime)
             val pendingIntent = reminderPendingIntent(context, doseTime.doseIndex)
-            scheduleExact(alarmManager, triggerAtMillis, pendingIntent)
+            scheduleReliableExact(context, alarmManager, triggerAtMillis, pendingIntent)
+            Log.i(TAG, "Scheduled daily alarm dose=${doseTime.doseIndex} at ${doseTime.time} (ts=$triggerAtMillis)")
         }
         scheduleMissedRemindersForPendingToday(context)
     }
 
     fun cancelAll(context: Context) {
-        cancelAllAlarms(context)
-        cancelAllNotifications(context)
-    }
-
-    private fun cancelAllAlarms(context: Context) {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         for (doseIndex in 1..3) {
             alarmManager.cancel(reminderPendingIntent(context, doseIndex))
             alarmManager.cancel(missedReminderPendingIntent(context, doseIndex))
             alarmManager.cancel(restorePendingIntent(context, doseIndex))
+            alarmManager.cancel(guardPendingIntent(context, doseIndex))
         }
+        cancelAllNotifications(context)
+    }
+
+    fun isNotificationActiveForDose(context: Context, doseIndex: Int): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val expectedId = REQUEST_CODE_BASE + doseIndex
+        return manager.activeNotifications.any { it.id == expectedId }
+    }
+
+    fun scheduleNextGuardCheck(context: Context, doseIndex: Int) {
+        if (!shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)) {
+            cancelGuardCheck(context, doseIndex)
+            return
+        }
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val triggerAtMillis = System.currentTimeMillis() + MedicineNotificationActionReceiver.GUARD_INTERVAL_MS
+        scheduleReliableExact(context, alarmManager, triggerAtMillis, guardPendingIntent(context, doseIndex))
+    }
+
+    fun cancelGuardCheck(context: Context, doseIndex: Int) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        alarmManager.cancel(guardPendingIntent(context, doseIndex))
     }
 
     fun scheduleSilentRestore(context: Context, doseIndex: Int, delayMs: Long) {
         if (!canPostNotifications(context)) return
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val triggerAtMillis = System.currentTimeMillis() + delayMs
-        scheduleExact(alarmManager, triggerAtMillis, restorePendingIntent(context, doseIndex))
+        scheduleReliableExact(context, alarmManager, triggerAtMillis, restorePendingIntent(context, doseIndex))
+        Log.i(TAG, "Scheduled one-shot silent restore for dose=$doseIndex in ${delayMs}ms")
+    }
+
+    fun scheduleRestoreForAllDueDoses(context: Context, delayMs: Long) {
+        MedicineRepository.getReminderTimes(context).forEach { doseTime ->
+            if (shouldShowReminderForDose(context, doseTime.doseIndex, requireTimeReached = true)) {
+                scheduleSilentRestore(context, doseTime.doseIndex, delayMs)
+            }
+        }
     }
 
     fun cancelRestoreAlarm(context: Context, doseIndex: Int) {
@@ -167,6 +250,7 @@ object MedicineReminderScheduler {
 
     fun cancelNotificationForDose(context: Context, doseIndex: Int) {
         cancelRestoreAlarm(context, doseIndex)
+        cancelGuardCheck(context, doseIndex)
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.cancel(REQUEST_CODE_BASE + doseIndex)
         manager.cancel(MISSED_REQUEST_CODE_BASE + doseIndex)
@@ -176,6 +260,7 @@ object MedicineReminderScheduler {
         val manager = context.getSystemService(NotificationManager::class.java)
         for (doseIndex in 1..3) {
             cancelRestoreAlarm(context, doseIndex)
+            cancelGuardCheck(context, doseIndex)
             manager.cancel(REQUEST_CODE_BASE + doseIndex)
             manager.cancel(MISSED_REQUEST_CODE_BASE + doseIndex)
         }
@@ -192,16 +277,11 @@ object MedicineReminderScheduler {
     fun restorePendingNotificationSilently(context: Context) {
         MedicineRepository.autoMarkMissedDoses(context)
         if (!MedicineRepository.isReminderEnabled(context) || !canPostNotifications(context)) return
-        val now = Calendar.getInstance()
-        val nowMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val target = MedicineRepository.getCurrentTarget(context)
-        val targetDoseTime = MedicineRepository.getDoseTimes(context)
-            .firstOrNull { it.doseIndex == target.doseIndex } ?: return
-        if (nowMinutes < targetDoseTime.minutesOfDay) return
-
-        val tasks = MedicineRepository.getCurrentReminderTasks(context, target.doseIndex)
-        if (tasks.isNotEmpty()) {
-            showReminder(context, target.doseIndex, tasks, silent = true)
+        MedicineRepository.getReminderTimes(context).forEach { doseTime ->
+            if (shouldShowReminderForDose(context, doseTime.doseIndex, requireTimeReached = true)) {
+                val tasks = MedicineRepository.getCurrentReminderTasks(context, doseTime.doseIndex)
+                showReminder(context, doseTime.doseIndex, tasks, silent = true)
+            }
         }
     }
 
@@ -293,13 +373,17 @@ object MedicineReminderScheduler {
         content: String,
         silent: Boolean
     ) {
-        val channelId = if (silent) CHANNEL_SILENT_ID else CHANNEL_ALERT_ID
+        val channelId = if (silent) CHANNEL_QUIET_ID else CHANNEL_ALERT_ID
         val customViews = RemoteViews(context.packageName, R.layout.notification_medicine_reminder).apply {
             setTextViewText(R.id.notif_title, title)
             setTextViewText(R.id.notif_content, content)
             setOnClickPendingIntent(R.id.notif_mark_button, markActionPendingIntent(context, doseIndex))
         }
 
+        // Note: Do NOT force FLAG_ONGOING_EVENT manually — on ColorOS, system task cleanup
+        // treats manual FLAG_ONGOING_EVENT from non-foreground apps as stale service residue and
+        // strips them. Using setOngoing(true) + standard NotificationManager posting + independent
+        // 5s restore handles both clear-all protection and process-death survival cleanly.
         val builder = Notification.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_tile_pill)
             .setContentTitle(title)
@@ -316,10 +400,13 @@ object MedicineReminderScheduler {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
 
         val notification = builder.build()
-        notification.flags = notification.flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
-
         context.getSystemService(NotificationManager::class.java)
             .notify(notificationId, notification)
+
+        // Arm low-frequency (10 min) self-heal check only while unchecked, to recover from ColorOS onUidGone clear-all
+        if (shouldShowReminderForDose(context, doseIndex, requireTimeReached = true)) {
+            scheduleNextGuardCheck(context, doseIndex)
+        }
     }
 
     private fun scheduleMissedRemindersForPendingToday(context: Context) {
@@ -342,7 +429,8 @@ object MedicineReminderScheduler {
             }.timeInMillis
             if (triggerAtMillis <= now.timeInMillis) return@forEach
 
-            scheduleExact(
+            scheduleReliableExact(
+                context,
                 alarmManager,
                 triggerAtMillis,
                 missedReminderPendingIntent(context, doseTime.doseIndex)
@@ -350,11 +438,29 @@ object MedicineReminderScheduler {
         }
     }
 
-    private fun scheduleExact(
+    /**
+     * Uses setAlarmClock first because ColorOS 17 forces setExactAndAllowWhileIdle into a
+     * +1h inexact alignment window (windowLength=3600000ms), whereas setAlarmClock keeps
+     * window=0 and wakes reliably from deep idle / Doze.
+     */
+    private fun scheduleReliableExact(
+        context: Context,
         alarmManager: AlarmManager,
         triggerAtMillis: Long,
         pendingIntent: PendingIntent
     ) {
+        try {
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerAtMillis, openAppIntent(context)),
+                pendingIntent
+            )
+            return
+        } catch (_: SecurityException) {
+            // Fall through to exact fallback
+        } catch (_: RuntimeException) {
+            // Fall through to exact fallback
+        }
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 alarmManager.setExactAndAllowWhileIdle(
@@ -474,6 +580,19 @@ object MedicineReminderScheduler {
         )
     }
 
+    private fun guardPendingIntent(context: Context, doseIndex: Int): PendingIntent {
+        val intent = Intent(context, MedicineNotificationActionReceiver::class.java).apply {
+            action = MedicineNotificationActionReceiver.ACTION_GUARD_CHECK
+            putExtra(MedicineReminderReceiver.EXTRA_DOSE_INDEX, doseIndex)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ACTION_GUARD_CODE_BASE + doseIndex,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun openAppIntent(context: Context): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -503,18 +622,20 @@ object MedicineReminderScheduler {
             manager.createNotificationChannel(alertChannel)
         }
 
-        if (manager.getNotificationChannel(CHANNEL_SILENT_ID) == null) {
-            val silentChannel = NotificationChannel(
-                CHANNEL_SILENT_ID,
-                CHANNEL_SILENT_NAME,
-                NotificationManager.IMPORTANCE_LOW
+        // IMPORTANCE_DEFAULT (not IMPORTANCE_LOW) with null sound & no vibration:
+        // stays completely silent while avoiding ColorOS mUnimportant=true folding!
+        if (manager.getNotificationChannel(CHANNEL_QUIET_ID) == null) {
+            val quietChannel = NotificationChannel(
+                CHANNEL_QUIET_ID,
+                CHANNEL_QUIET_NAME,
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "不响铃不震动，静默常驻通知栏直到打卡"
+                description = "不响铃不震动，但在通知栏与锁屏清晰常驻直到打卡"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setSound(null, null)
                 enableVibration(false)
             }
-            manager.createNotificationChannel(silentChannel)
+            manager.createNotificationChannel(quietChannel)
         }
     }
 }

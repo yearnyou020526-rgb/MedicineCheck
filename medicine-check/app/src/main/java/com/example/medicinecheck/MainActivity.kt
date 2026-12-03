@@ -109,6 +109,7 @@ class MainActivity : Activity() {
         super.onResume()
         MedicineRepository.autoMarkMissedDoses(this)
         WidgetUpdateHelper.updateAllWidgets(this)
+        TaskRemovedRecoveryService.ensureArmed(this)
         refreshUi()
     }
 

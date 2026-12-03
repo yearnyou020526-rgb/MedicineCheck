@@ -29,6 +29,13 @@ object WidgetUpdateHelper {
         return MedicineRepository.getSlotCompletedTime(context, dateKey, resolvedDoseIndex)
     }
 
+    fun refreshWidgetsOnly(context: Context) {
+        MedicineRepository.autoMarkMissedDoses(context)
+        MedicineCardWidgetProvider.updateCardWidgets(context)
+        MidnightUpdateScheduler.scheduleNext(context)
+        MedicineReminderScheduler.syncNotificationsWithState(context)
+    }
+
     fun updateAllWidgets(context: Context) {
         MedicineRepository.autoMarkMissedDoses(context)
         MedicineCardWidgetProvider.updateCardWidgets(context)
